@@ -66,6 +66,8 @@ def _make_flash_attn_backend(
     runner = SimpleNamespace(
         device="cpu",
         is_draft_worker=False,
+        attn_dcp_size=1,
+        attn_dcp_rank=0,
         is_hybrid_swa=False,
         use_mla_backend=False,
         page_size=page_size,

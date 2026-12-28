@@ -90,6 +90,7 @@ def make_xqa_backend(monkeypatch):
             "get_platform",
             lambda: SimpleNamespace(is_sm90=is_xqa, is_sm120=False),
         )
+        parallel = trtllm_mha_backend.get_parallel()
         runner = SimpleNamespace(
             prefill_attention_backend_str="trtllm_mha",
             decode_attention_backend_str="trtllm_mha",
@@ -104,8 +105,8 @@ def make_xqa_backend(monkeypatch):
             max_running_requests=4,
             model=SimpleNamespace(modules=lambda: []),
             is_draft_worker=False,
-            attn_dcp_size=1,
-            attn_dcp_rank=0,
+            attn_dcp_size=parallel.attn_dcp_size,
+            attn_dcp_rank=parallel.attn_dcp_rank,
             server_args=SimpleNamespace(enable_megakernel=False),
         )
         return TRTLLMHAAttnBackend(runner)
