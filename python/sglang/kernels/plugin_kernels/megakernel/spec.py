@@ -22,6 +22,7 @@ import torch
 
 # bumped on any breaking change to the contracts in this module
 MEGAKERNEL_API_VERSION = 6
+MODEL_FORWARD_API_VERSION = "1.0"
 
 # The EAGLE draft graph runners run a draft model's capture check (Step).
 EAGLE_DRAFT_CAPTURE_CHECK = True
@@ -361,6 +362,32 @@ class PlatformPreparationView(msgspec.Struct, frozen=True):
 _View = TypeVar("_View")
 
 
+class BuiltModelForward(Protocol):
+    """A complete replacement for the loaded model's bound forward."""
+
+    def forward(self, *args: Any, **kwargs: Any) -> Any: ...
+
+
+class ModelForwardSpec(msgspec.Struct, frozen=True):
+    """One target model, including prefill, decode and any admitted verify modes.
+
+    Build after weight transforms. SRT still stages inputs and owns the pools.
+    The provider must preserve the loaded model's forward signature and outputs.
+    There is no per-step fallback after installation.
+    """
+
+    name: str
+    api_version: str
+    requires: Requirements
+    numerics: Numerics
+    build: Callable[[torch.nn.Module, Any, BuildContext], BuiltModelForward]
+    model_disable_reasons: Optional[Callable[[torch.nn.Module, Any], list[str]]] = None
+    config_disable_reasons: Optional[Callable[[Any, Any], list[str]]] = None
+    prepare: Optional[Callable[[BuiltModelForward, PlatformPreparationView], None]] = (
+        None
+    )
+
+
 class MegakernelSpec(msgspec.Struct, Generic[_View], frozen=True):
     """A model-specific plugin contract; build returns its BuiltMegakernel.
 
@@ -470,6 +497,22 @@ def find_spec_with_path(
         architectures=architectures, isa=isa, allow_default=allow_default
     )
     return spec, registration[1] if registration is not None else None, why
+
+
+def load_model_forward(path: str, *, target: str) -> ModelForwardSpec:
+    """Load the worker's exact registration, without architecture fallback."""
+    module, _, attr = path.partition(":")
+    spec = getattr(importlib.import_module(module), attr)
+    if not isinstance(spec, ModelForwardSpec):
+        raise TypeError(f"{path} is not a ModelForwardSpec")
+    if spec.api_version != MODEL_FORWARD_API_VERSION:
+        raise ValueError(
+            f"{path} uses model forward API {spec.api_version}; "
+            f"SGLang requires {MODEL_FORWARD_API_VERSION}"
+        )
+    if target not in spec.requires.device_targets:
+        raise ValueError(f"{path} does not support {target}")
+    return spec
 
 
 def find_spec_with_registration(

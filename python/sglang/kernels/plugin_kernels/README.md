@@ -64,6 +64,37 @@ API v5 introduced `Requirements.device_targets` for device targeting and replace
 `MegakernelSpec.features` with these argument-level requirements. Use `Requirements.ragged_verify_modes` to declare supported
 speculative verify modes.
 
+### Complete model forwards on ROCm
+
+A general plugin can register one forward for an architecture and device.
+SGLang loads the weights and stages the inputs. The provider owns the
+complete target forward, including prefill, decode and any admitted
+speculative verification. The draft model keeps its own forward.
+
+```python
+# In the package's sglang.srt.plugins entry point
+from sglang.kernels.plugin_kernels.megakernel.spec import register
+
+register(architecture="ExampleForCausalLM", target="rocm", path="example.forward:SPEC")
+```
+
+Use `--enable-megakernel` to select the installed provider. The path must
+resolve to a [`ModelForwardSpec`](megakernel/spec.py) with
+`api_version="1.0"`. Use `requires` for launch constraints and
+`model_disable_reasons` for checks that need loaded weights or a specific
+GPU ISA. The launcher can select `rocm` without initializing HIP.
+
+`build(model, hf_config, context)` returns an object with a bound
+`forward` matching the model's arguments and outputs. It can use any number
+of private kernels. Allocate persistent weights here, before KV sizing.
+Keep the runtime's pool layout. An optional `prepare(built, view)` receives
+the pools and attention backend before warmup and graph capture.
+
+The runner publishes the bound method after all TP ranks agree. Eager
+execution and graph capture use it directly. A provider failure propagates
+to the caller. There is no retry through the original model after writes.
+This contract is separate from the v6 megakernel step API.
+
 ### Out-of-tree platform selection
 
 An out-of-tree platform can opt in with `PlatformCapabilities.supports_megakernel`

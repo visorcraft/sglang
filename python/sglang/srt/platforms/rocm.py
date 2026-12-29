@@ -25,6 +25,7 @@ class RocmSRTPlatform(RocmDeviceMixin, SRTPlatform):
 
     capabilities = PlatformCapabilities(
         supports_triton=True,
+        supports_megakernel=True,
         graph_capture=True,
         supports_decode_context_parallel=True,
         piecewise_graph=True,
@@ -42,3 +43,12 @@ class RocmSRTPlatform(RocmDeviceMixin, SRTPlatform):
             }
         ),
     )
+
+    def get_megakernel_binding(self, server_args):
+        from sglang.srt.kernel_plugins.megakernel.lifecycle import ModelForwardBinding
+
+        return ModelForwardBinding()
+
+    def get_megakernel_target(self) -> str:
+        # No HIP context in the launcher. Providers check the ISA on each worker.
+        return self.device_name

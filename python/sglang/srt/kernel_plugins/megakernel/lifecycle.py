@@ -13,13 +13,17 @@ import torch.distributed as dist
 
 from sglang.kernels.plugin_kernels.megakernel.spec import (
     MEGAKERNEL_API_VERSION,
+    MODEL_FORWARD_API_VERSION,
     BuildContext,
     BuiltMegakernel,
+    BuiltModelForward,
     MegakernelSpec,
+    ModelForwardSpec,
     PlatformPreparationView,
     SupportsStateSlotReset,
     find_spec_with_path,
     find_target_registration,
+    load_model_forward,
 )
 from sglang.srt.arg_groups.model_override_base import model_config_of, resolving_view
 from sglang.srt.kernel_plugins.megakernel.validation import (
@@ -43,14 +47,14 @@ class MegakernelSelection(msgspec.Struct, frozen=True):
     architecture: str
     target: str
     path: str
-    api_version: int
+    api_version: int | str
     # PlatformBinding selects an exact registration before importing its spec.
     # ForwardBinding resolves the spec, including architecture defaults, at launch.
     name: str | None = None
     allow_default: bool = False
 
     @property
-    def identity(self) -> tuple[str, str | None, int]:
+    def identity(self) -> tuple[str, str | None, int | str]:
         """Ranks can use different device targets if they resolve the same provider."""
         return self.path, self.name, self.api_version
 
@@ -115,6 +119,8 @@ def install_megakernel_hooks(server_args: ServerArgs, *, gpu_id: int) -> None:
 class PlatformBinding(ProviderBinding):
     """Whole-step delegate with exact device targeting and platform-owned pools."""
 
+    api_version = MEGAKERNEL_API_VERSION
+
     def select(self, server_args: ServerArgs) -> None:
         from sglang.srt.platforms import current_platform
 
@@ -140,7 +146,7 @@ class PlatformBinding(ProviderBinding):
                     f"--enable-megakernel cannot be used with --{name.replace('_', '-')}"
                 )
         server_args._megakernel_selection = MegakernelSelection(
-            architecture, target, path, MEGAKERNEL_API_VERSION
+            architecture, target, path, self.api_version
         )
 
     def validate(self, server_args: ServerArgs) -> None:
@@ -169,7 +175,7 @@ class PlatformBinding(ProviderBinding):
     def install_hooks(self, server_args, *, gpu_id):
         selection = get_megakernel_selection(server_args)
         spec = load_selected_megakernel(server_args)
-        if spec is not None and spec.register_hooks is not None:
+        if isinstance(spec, MegakernelSpec) and spec.register_hooks is not None:
             apply_provider_hooks(
                 spec, HookSource(plugin_name=selection.path, dist_name=None)
             )
@@ -183,9 +189,15 @@ class PlatformBinding(ProviderBinding):
         return _platform_build(model_runner, selection)
 
 
+class ModelForwardBinding(PlatformBinding):
+    """Keep SRT's eager and graph runners and replace only the model forward."""
+
+    api_version = MODEL_FORWARD_API_VERSION
+
+
 def load_selected_megakernel(
     server_args: ServerArgs,
-) -> MegakernelSpec | None:
+) -> MegakernelSpec | ModelForwardSpec | None:
     """Resolve the selected provider against this process's existing registry."""
     selection = get_megakernel_selection(server_args)
     if selection is None:
@@ -212,6 +224,9 @@ def load_selected_megakernel(
                 f"the launcher selected {selection.path!r} for "
                 f"{selection.architecture} on {selection.target}"
             )
+        if selection.api_version == MODEL_FORWARD_API_VERSION:
+            return load_model_forward(selection.path, target=selection.target)
+
     spec, path, reason = find_spec_with_path(
         architectures=[selection.architecture],
         isa=selection.target,
@@ -277,7 +292,7 @@ def apply_provider_hooks(spec: MegakernelSpec, source: HookSource) -> None:
 class InstalledMegakernel:
     """Resources owned by a model, published only after TP agreement."""
 
-    built: BuiltMegakernel
+    built: BuiltMegakernel | BuiltModelForward
     prepare: Callable | None
     binding: Any
     # Only whole-step delegates take over eager input staging. Other bindings
@@ -330,7 +345,7 @@ def installed_megakernel(model) -> InstalledMegakernel | None:
     return None if model is None else model.__dict__.get("_megakernel")
 
 
-def built_megakernel(model) -> BuiltMegakernel | None:
+def built_megakernel(model) -> BuiltMegakernel | BuiltModelForward | None:
     """The object built by the installed provider, regardless of dispatch strategy."""
     installed = installed_megakernel(model)
     return None if installed is None else installed.built
@@ -399,9 +414,9 @@ _Installation = TypeVar("_Installation", bound=InstalledMegakernel)
 class MegakernelBuild(Generic[_Installation]):
     """Worker preflight result. Dispatch is staged only after TP build agreement."""
 
-    spec: MegakernelSpec
+    spec: MegakernelSpec | ModelForwardSpec
     context: BuildContext
-    bind: Callable[[BuiltMegakernel], _Installation]
+    bind: Callable[[BuiltMegakernel | BuiltModelForward], _Installation]
     stage_dispatch: Callable[[_Installation], Callable[[], None] | None]
     build_override: Callable[[], BuiltMegakernel] | None = None
 
@@ -425,9 +440,11 @@ def install_megakernel(model_runner: ModelRunner) -> None:
             if plan.build_override is None
             else plan.build_override()
         )
-        widths = tuple(built.widths)
-        if spec.max_rows > 0 and not widths:
-            raise ValueError(f"{spec.name} built no widths from {context.widths}")
+        widths = ()
+        if isinstance(spec, MegakernelSpec):
+            widths = tuple(built.widths)
+            if spec.max_rows > 0 and not widths:
+                raise ValueError(f"{spec.name} built no widths from {context.widths}")
         installed = plan.bind(built)
         signature = {
             "provider": spec.name,
@@ -477,8 +494,13 @@ def _platform_build(
         if reasons:
             raise ValueError("; ".join(reasons))
         tokens = model_runner.decode_num_tokens_per_req()
+        widths = (
+            tuple(range(tokens, spec.max_rows + 1, tokens))
+            if isinstance(spec, MegakernelSpec)
+            else ()
+        )
         return spec, BuildContext(
-            widths=tuple(range(tokens, spec.max_rows + 1, tokens)),
+            widths=widths,
             tokens_per_request=tokens,
             deadline_s=deadline_s(get_device().watchdog_timeout),
         )
@@ -488,6 +510,8 @@ def _platform_build(
     def bind(built):
         layout = getattr(built, "pool_layout", None)
         if layout is not None:
+            if isinstance(spec, ModelForwardSpec):
+                raise ValueError("model forwards must use the runtime's KV pools")
             if model_runner.spec_algorithm.is_speculative():
                 raise ValueError(
                     "a custom megakernel pool layout cannot share pools with a speculative draft"
@@ -502,6 +526,21 @@ def _platform_build(
         )
 
     def stage_dispatch(installed):
+        if isinstance(spec, ModelForwardSpec):
+            forward = installed.built.forward
+            if not callable(forward):
+                raise TypeError(f"{spec.name} must provide a callable forward")
+
+            # Publish only after every rank successfully staged its bound method.
+            def publish():
+                model.forward = forward
+                if get_parallel().tp_rank == 0:
+                    logger.info(
+                        "Installed model forward %s on %s", spec.name, selection.target
+                    )
+
+            return publish
+
         dispatch = current_platform.install_megakernel_dispatch(
             model=model, built=installed.built, binding=installed.binding
         )

@@ -282,7 +282,7 @@ class ExecKernel(msgspec.Struct):
     ] = None
     enable_megakernel: A[
         bool,
-        "Enable the megakernel provider for the model and platform. NVIDIA uses sgl-nvidia-mega or the MSA plugin for MiniMax-M3.1. Out-of-tree platforms require a provider registered for the model architecture and device target. Unsupported configurations fail at startup. Experimental feature.",
+        "Enable the megakernel provider for the model and platform. NVIDIA uses sgl-nvidia-mega or the MSA plugin for MiniMax-M3.1. ROCm uses a complete model forward from an installed plugin. Out-of-tree platforms require a provider registered for the model architecture and device target. Unsupported configurations fail at startup. Experimental feature.",
     ] = False
     enable_amd_monokernel: A[
         bool,

@@ -3,7 +3,10 @@
 
 from typing import Any, Optional
 
-from sglang.kernels.plugin_kernels.megakernel.spec import MegakernelSpec
+from sglang.kernels.plugin_kernels.megakernel.spec import (
+    MegakernelSpec,
+    ModelForwardSpec,
+)
 from sglang.srt.environ import envs
 from sglang.srt.model_executor.cuda_graph_config import Backend
 
@@ -26,7 +29,11 @@ def _launch_arg_value(cfg: Any, arg: str) -> Any:
 
 
 def megakernel_config_disable_reasons(
-    *, spec: MegakernelSpec, cfg: Any, hf_config: Any, model_config: Any = None
+    *,
+    spec: MegakernelSpec | ModelForwardSpec,
+    cfg: Any,
+    hf_config: Any,
+    model_config: Any = None,
 ) -> list[str]:
     """Validate a resolved provider configuration without querying the device."""
     req = spec.requires
@@ -57,7 +64,9 @@ def megakernel_config_disable_reasons(
     return reasons
 
 
-def dtype_reasons(spec: Optional[MegakernelSpec], model_config: Any) -> list[str]:
+def dtype_reasons(
+    spec: MegakernelSpec | ModelForwardSpec | None, model_config: Any
+) -> list[str]:
     # the resolved dtype, which the HF config alone does not give
     dtype = str(model_config.dtype).replace("torch.", "")
     if spec is None or not spec.requires.dtypes or dtype in spec.requires.dtypes:
@@ -66,7 +75,7 @@ def dtype_reasons(spec: Optional[MegakernelSpec], model_config: Any) -> list[str
 
 
 def requirement_reasons(
-    *, spec: MegakernelSpec, hf_config: Any, tp_size: int, graph: Any
+    *, spec: MegakernelSpec | ModelForwardSpec, hf_config: Any, tp_size: int, graph: Any
 ) -> list[str]:
     """Compare the provider's requirements to launch or live worker values."""
     req = spec.requires
